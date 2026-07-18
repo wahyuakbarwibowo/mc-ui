@@ -40,10 +40,12 @@
     <select id="buckets" onchange="listObjects()"></select>
     <input id="prefix" placeholder="Prefix / folder" onchange="listObjects()">
     <button class="ghost" style="color:#334155" onclick="listObjects()">Refresh</button>
+    <button class="danger" id="bulkBtn" hidden onclick="bulkDelete()"></button>
   </div>
+  <progress id="prog" max="1" value="0" hidden style="width:100%"></progress>
   <p id="status">Pilih koneksi di kiri.</p>
   <table id="files" hidden>
-    <thead><tr><th>Key</th><th>Ukuran</th><th>Terakhir diubah</th><th></th></tr></thead>
+    <thead><tr><th><input type="checkbox" id="selAll" onchange="toggleAll(this.checked)"></th><th>Key</th><th>Ukuran</th><th>Terakhir diubah</th><th></th></tr></thead>
     <tbody></tbody>
   </table>
 </main>
@@ -102,12 +104,16 @@ async function listObjects() {
   try {
     const q = new URLSearchParams({ prefix: $("prefix").value });
     const files = await api(`/connections/${encodeURIComponent(active)}/buckets/${encodeURIComponent(bucket)}/objects?` + q);
+    files.sort((a, b) => new Date(b.modified) - new Date(a.modified));
     $("files").hidden = false;
     $("files").querySelector("tbody").innerHTML = files.map(f => `
-      <tr><td class="key">${f.key}</td><td>${fmtSize(f.size)}</td>
+      <tr><td><input type="checkbox" class="sel" value="${encodeURIComponent(f.key)}" onchange="updateBulk()"></td>
+      <td class="key">${f.key}</td><td>${fmtSize(f.size)}</td>
       <td>${new Date(f.modified).toLocaleString()}</td>
       <td><button class="danger" onclick="delObject('${encodeURIComponent(f.key)}')">Hapus</button></td></tr>`).join("");
     $("status").textContent = `${files.length} file di ${bucket}`;
+    $("selAll").checked = false;
+    updateBulk();
   } catch (e) { $("status").textContent = "Error: " + e.message; }
 }
 
@@ -115,6 +121,45 @@ async function delObject(encKey) {
   const key = decodeURIComponent(encKey);
   if (!confirm(`Hapus file "${key}"?`)) return;
   await api(`/connections/${encodeURIComponent(active)}/buckets/${encodeURIComponent($("buckets").value)}/objects?key=` + encKey, { method: "DELETE" });
+  listObjects();
+}
+
+const selected = () => [...document.querySelectorAll(".sel:checked")].map(cb => decodeURIComponent(cb.value));
+
+function updateBulk() {
+  const n = selected().length;
+  $("bulkBtn").hidden = !n;
+  $("bulkBtn").textContent = `Hapus ${n} file terpilih`;
+}
+
+function toggleAll(on) {
+  document.querySelectorAll(".sel").forEach(cb => cb.checked = on);
+  updateBulk();
+}
+
+async function bulkDelete() {
+  const keys = selected();
+  if (!confirm(`Hapus ${keys.length} file?`)) return;
+  const bucket = encodeURIComponent($("buckets").value);
+  $("prog").hidden = false;
+  let done = 0, failed = 0;
+  // ponytail: kirim per-batch 100 supaya progress bar-nya nyata
+  for (let i = 0; i < keys.length; i += 100) {
+    try {
+      const out = await api(`/connections/${encodeURIComponent(active)}/buckets/${bucket}/delete-objects`,
+        { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ keys: keys.slice(i, i + 100) }) });
+      if (out.errors.length) console.error("bulk delete errors:", out.errors);
+      failed += out.errors.length;
+    } catch (e) {
+      console.error("bulk delete batch failed:", e);
+      failed += Math.min(100, keys.length - i);
+    }
+    done = Math.min(i + 100, keys.length);
+    $("prog").value = done / keys.length;
+    $("status").textContent = `Menghapus ${done}/${keys.length}...`;
+  }
+  $("prog").hidden = true;
+  if (failed) alert(`${failed} file gagal dihapus`);
   listObjects();
 }
 

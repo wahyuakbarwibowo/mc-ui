@@ -5,6 +5,7 @@ import {
   ListBucketsCommand,
   ListObjectsV2Command,
   DeleteObjectCommand,
+  DeleteObjectsCommand,
 } from "@aws-sdk/client-s3";
 
 const DB = new URL("./connections.json", import.meta.url).pathname;
@@ -49,6 +50,7 @@ const withConn = (handler) => async (req, res) => {
   try {
     await handler(client(conn), req, res);
   } catch (e) {
+    console.error(`${req.method} ${req.originalUrl}:`, e);
     res.status(500).json({ error: e.message });
   }
 };
@@ -72,6 +74,24 @@ app.get("/api/connections/:name/buckets/:bucket/objects", withConn(async (s3, re
 app.delete("/api/connections/:name/buckets/:bucket/objects", withConn(async (s3, req, res) => {
   await s3.send(new DeleteObjectCommand({ Bucket: req.params.bucket, Key: req.query.key }));
   res.json({ ok: true });
+}));
+
+app.post("/api/connections/:name/buckets/:bucket/delete-objects", withConn(async (s3, req, res) => {
+  const keys = req.body.keys;
+  if (!Array.isArray(keys) || !keys.length)
+    return res.status(400).json({ error: "keys wajib diisi" });
+  const errors = [];
+  // ponytail: DeleteObjects max 1000 keys per call, chunk it
+  for (let i = 0; i < keys.length; i += 1000) {
+    const out = await s3.send(new DeleteObjectsCommand({
+      Bucket: req.params.bucket,
+      Delete: { Objects: keys.slice(i, i + 1000).map((Key) => ({ Key })) },
+    }));
+    errors.push(...(out.Errors || []));
+  }
+  if (errors.length)
+    console.error("bulk delete errors:", JSON.stringify(errors, null, 2));
+  res.json({ ok: true, deleted: keys.length - errors.length, errors });
 }));
 
 app.get("/", (req, res) => res.sendFile(new URL("./index.html", import.meta.url).pathname));
