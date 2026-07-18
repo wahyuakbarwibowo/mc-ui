@@ -1,0 +1,80 @@
+import express from "express";
+import fs from "fs";
+import {
+  S3Client,
+  ListBucketsCommand,
+  ListObjectsV2Command,
+  DeleteObjectCommand,
+} from "@aws-sdk/client-s3";
+
+const DB = new URL("./connections.json", import.meta.url).pathname;
+const load = () => (fs.existsSync(DB) ? JSON.parse(fs.readFileSync(DB)) : []);
+const save = (c) => fs.writeFileSync(DB, JSON.stringify(c, null, 2));
+
+const client = (conn) =>
+  new S3Client({
+    endpoint: conn.endpoint,
+    region: conn.region || "us-east-1",
+    credentials: { accessKeyId: conn.accessKey, secretAccessKey: conn.secretKey },
+    forcePathStyle: true, // ponytail: path-style works for both MinIO and S3
+  });
+
+const app = express();
+app.use(express.json());
+
+app.get("/api/connections", (req, res) => {
+  res.json(load().map(({ secretKey, ...c }) => c)); // never leak secrets to UI
+});
+
+app.post("/api/connections", (req, res) => {
+  const { name, endpoint, accessKey, secretKey, region } = req.body;
+  if (!name || !endpoint || !accessKey || !secretKey)
+    return res.status(400).json({ error: "name, endpoint, accessKey, secretKey wajib diisi" });
+  const conns = load();
+  if (conns.some((c) => c.name === name))
+    return res.status(409).json({ error: "nama koneksi sudah ada" });
+  conns.push({ name, endpoint, accessKey, secretKey, region });
+  save(conns);
+  res.json({ ok: true });
+});
+
+app.delete("/api/connections/:name", (req, res) => {
+  save(load().filter((c) => c.name !== req.params.name));
+  res.json({ ok: true });
+});
+
+const withConn = (handler) => async (req, res) => {
+  const conn = load().find((c) => c.name === req.params.name);
+  if (!conn) return res.status(404).json({ error: "koneksi tidak ditemukan" });
+  try {
+    await handler(client(conn), req, res);
+  } catch (e) {
+    res.status(500).json({ error: e.message });
+  }
+};
+
+app.get("/api/connections/:name/buckets", withConn(async (s3, req, res) => {
+  const out = await s3.send(new ListBucketsCommand({}));
+  res.json((out.Buckets || []).map((b) => b.Name));
+}));
+
+app.get("/api/connections/:name/buckets/:bucket/objects", withConn(async (s3, req, res) => {
+  const out = await s3.send(new ListObjectsV2Command({
+    Bucket: req.params.bucket,
+    Prefix: req.query.prefix || "",
+    MaxKeys: 1000,
+  }));
+  res.json((out.Contents || []).map((o) => ({
+    key: o.Key, size: o.Size, modified: o.LastModified,
+  })));
+}));
+
+app.delete("/api/connections/:name/buckets/:bucket/objects", withConn(async (s3, req, res) => {
+  await s3.send(new DeleteObjectCommand({ Bucket: req.params.bucket, Key: req.query.key }));
+  res.json({ ok: true });
+}));
+
+app.get("/", (req, res) => res.sendFile(new URL("./index.html", import.meta.url).pathname));
+
+const PORT = process.env.PORT || 8787;
+app.listen(PORT, () => console.log(`http://localhost:${PORT}`));
