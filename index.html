@@ -6,20 +6,27 @@
 <title>MinIO / S3 Manager</title>
 <style>
   body { font-family: system-ui, sans-serif; margin: 0; display: flex; min-height: 100vh; background: #f5f5f5; }
-  aside { width: 280px; background: #1e293b; color: #e2e8f0; padding: 16px; }
-  main { flex: 1; padding: 24px; }
+  aside { width: 280px; background: #1e293b; color: #e2e8f0; padding: 16px; flex-shrink: 0; }
+  main { flex: 1; padding: 24px; min-width: 0; }
   h2 { margin-top: 0; font-size: 1rem; }
   input, select, button { font: inherit; padding: 6px 8px; margin: 2px 0; border-radius: 4px; border: 1px solid #cbd5e1; }
   aside input { width: 100%; box-sizing: border-box; }
   button { cursor: pointer; background: #3b82f6; color: #fff; border: none; }
   button.danger { background: #dc2626; }
-  button.ghost { background: transparent; color: inherit; border: 1px solid currentColor; }
-  .conn { display: flex; justify-content: space-between; align-items: center; padding: 6px 8px; border-radius: 4px; cursor: pointer; }
+  button.ghost { background: transparent; color: #334155; border: 1px solid currentColor; }
+  button.mini { padding: 2px 6px; font-size: 0.8rem; }
+  .conn { display: flex; justify-content: space-between; align-items: center; padding: 6px 8px; border-radius: 4px; cursor: pointer; gap: 4px; }
   .conn:hover, .conn.active { background: #334155; }
+  .conn span { flex: 1; overflow: hidden; text-overflow: ellipsis; }
   table { width: 100%; border-collapse: collapse; background: #fff; border-radius: 6px; overflow: hidden; }
   th, td { text-align: left; padding: 8px 12px; border-bottom: 1px solid #e2e8f0; font-size: 0.9rem; }
+  th.sortable { cursor: pointer; user-select: none; }
   #status { color: #64748b; margin: 8px 0; }
   td.key { word-break: break-all; }
+  .folder { color: #3b82f6; cursor: pointer; }
+  #crumb { margin: 8px 0; font-size: 0.9rem; }
+  #crumb a { cursor: pointer; color: #3b82f6; }
+  .toolbar { display: flex; flex-wrap: wrap; gap: 4px; align-items: center; }
 </style>
 </head>
 <body>
@@ -27,56 +34,98 @@
   <h2>Koneksi</h2>
   <div id="conns"></div>
   <hr>
-  <h2>Tambah Koneksi</h2>
+  <h2 id="form-title">Tambah Koneksi</h2>
   <input id="f-name" placeholder="Nama">
   <input id="f-endpoint" placeholder="Endpoint (http://localhost:9000)">
   <input id="f-region" placeholder="Region (opsional)">
   <input id="f-accessKey" placeholder="Access Key">
   <input id="f-secretKey" placeholder="Secret Key" type="password">
-  <button onclick="addConn()">Simpan</button>
+  <button onclick="saveConn()">Simpan</button>
+  <button id="cancelEdit" class="ghost" style="color:#e2e8f0" hidden onclick="cancelEdit()">Batal</button>
 </aside>
 <main>
-  <div>
-    <select id="buckets" onchange="listObjects()"></select>
-    <input id="prefix" placeholder="Prefix / folder" onchange="listObjects()">
-    <button class="ghost" style="color:#334155" onclick="listObjects()">Refresh</button>
+  <div class="toolbar">
+    <select id="buckets" onchange="setPrefix('')"></select>
+    <input id="filter" placeholder="Filter nama..." oninput="render()">
+    <button class="ghost" onclick="listObjects()">Refresh</button>
+    <label class="ghost" style="padding:6px 8px;border-radius:4px;cursor:pointer;border:1px solid #334155">
+      Upload <input type="file" id="upload" hidden multiple onchange="uploadFiles(this.files)">
+    </label>
     <button class="danger" id="bulkBtn" hidden onclick="bulkDelete()"></button>
   </div>
+  <div id="crumb"></div>
   <progress id="prog" max="1" value="0" hidden style="width:100%"></progress>
   <p id="status">Pilih koneksi di kiri.</p>
   <table id="files" hidden>
-    <thead><tr><th><input type="checkbox" id="selAll" onchange="toggleAll(this.checked)"></th><th>Key</th><th>Ukuran</th><th>Terakhir diubah</th><th></th></tr></thead>
+    <thead><tr>
+      <th><input type="checkbox" id="selAll" onchange="toggleAll(this.checked)"></th>
+      <th class="sortable" onclick="setSort('key')">Key</th>
+      <th class="sortable" onclick="setSort('size')">Ukuran</th>
+      <th class="sortable" onclick="setSort('modified')">Terakhir diubah</th>
+      <th></th>
+    </tr></thead>
     <tbody></tbody>
   </table>
+  <button id="more" class="ghost" hidden onclick="listObjects(nextToken)" style="margin-top:8px">Muat lagi</button>
 </main>
 <script>
-let active = null;
+let active = null, editing = null, prefix = "", nextToken = null;
+let allFolders = [], allFiles = [], sortKey = "modified", sortDir = -1;
 const $ = (id) => document.getElementById(id);
+const esc = (s) => String(s).replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 const api = async (path, opts) => {
   const r = await fetch("/api" + path, opts);
   const j = await r.json();
   if (!r.ok) throw new Error(j.error || r.statusText);
   return j;
 };
+const post = (path, body) => api(path, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
 const fmtSize = (n) => n > 1e6 ? (n / 1e6).toFixed(1) + " MB" : n > 1e3 ? (n / 1e3).toFixed(1) + " KB" : n + " B";
+const bucketPath = () => `/connections/${encodeURIComponent(active)}/buckets/${encodeURIComponent($("buckets").value)}`;
 
+// --- koneksi ---
 async function loadConns() {
   const conns = await api("/connections");
   $("conns").innerHTML = conns.map(c => `
-    <div class="conn ${c.name === active ? "active" : ""}" onclick="selectConn('${c.name}')">
-      <span>${c.name}</span>
-      <button class="danger" onclick="event.stopPropagation(); delConn('${c.name}')">✕</button>
+    <div class="conn ${c.name === active ? "active" : ""}" onclick="selectConn('${esc(c.name)}')">
+      <span>${esc(c.name)}</span>
+      <button class="mini ghost" style="color:#e2e8f0" onclick="event.stopPropagation(); editConn('${esc(c.name)}', '${esc(c.endpoint)}', '${esc(c.region || "")}', '${esc(c.accessKey)}')">✎</button>
+      <button class="mini danger" onclick="event.stopPropagation(); delConn('${esc(c.name)}')">✕</button>
     </div>`).join("") || "<i>belum ada</i>";
 }
 
-async function addConn() {
+function editConn(name, endpoint, region, accessKey) {
+  editing = name;
+  $("form-title").textContent = "Edit: " + name;
+  $("f-name").value = name; $("f-name").disabled = true;
+  $("f-endpoint").value = endpoint; $("f-region").value = region;
+  $("f-accessKey").value = accessKey;
+  $("f-secretKey").value = ""; $("f-secretKey").placeholder = "Secret Key (kosong = tidak diubah)";
+  $("cancelEdit").hidden = false;
+}
+
+function cancelEdit() {
+  editing = null;
+  $("form-title").textContent = "Tambah Koneksi";
+  $("f-name").disabled = false;
+  $("f-secretKey").placeholder = "Secret Key";
+  $("cancelEdit").hidden = true;
+  ["name", "endpoint", "region", "accessKey", "secretKey"].forEach(k => $("f-" + k).value = "");
+}
+
+async function saveConn() {
   const body = {};
   for (const k of ["name", "endpoint", "region", "accessKey", "secretKey"]) body[k] = $("f-" + k).value.trim();
+  $("status").textContent = "Menguji koneksi...";
   try {
-    await api("/connections", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
-    ["name", "endpoint", "region", "accessKey", "secretKey"].forEach(k => $("f-" + k).value = "");
+    if (editing)
+      await api("/connections/" + encodeURIComponent(editing), { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+    else
+      await post("/connections", body);
+    cancelEdit();
+    $("status").textContent = "Koneksi tersimpan.";
     loadConns();
-  } catch (e) { alert(e.message); }
+  } catch (e) { $("status").textContent = ""; alert(e.message); }
 }
 
 async function delConn(name) {
@@ -92,42 +141,107 @@ async function selectConn(name) {
   $("status").textContent = "Memuat bucket...";
   try {
     const buckets = await api(`/connections/${encodeURIComponent(name)}/buckets`);
-    $("buckets").innerHTML = buckets.map(b => `<option>${b}</option>`).join("");
-    buckets.length ? listObjects() : $("status").textContent = "Tidak ada bucket.";
+    $("buckets").innerHTML = buckets.map(b => `<option>${esc(b)}</option>`).join("");
+    buckets.length ? setPrefix("") : $("status").textContent = "Tidak ada bucket.";
   } catch (e) { $("status").textContent = "Error: " + e.message; }
 }
 
-async function listObjects() {
-  const bucket = $("buckets").value;
-  if (!active || !bucket) return;
+// --- objek ---
+function setPrefix(p) { prefix = p; listObjects(); }
+
+function renderCrumb() {
+  const parts = prefix.split("/").filter(Boolean);
+  let acc = "";
+  $("crumb").innerHTML = `<a onclick="setPrefix('')">${esc($("buckets").value || "")}</a>` +
+    parts.map(p => { acc += p + "/"; return ` / <a onclick="setPrefix('${esc(acc)}')">${esc(p)}</a>`; }).join("");
+}
+
+async function listObjects(token) {
+  if (!active || !$("buckets").value) return;
   $("status").textContent = "Memuat file...";
   try {
-    const q = new URLSearchParams({ prefix: $("prefix").value });
-    const files = await api(`/connections/${encodeURIComponent(active)}/buckets/${encodeURIComponent(bucket)}/objects?` + q);
-    files.sort((a, b) => new Date(b.modified) - new Date(a.modified));
-    $("files").hidden = false;
-    $("files").querySelector("tbody").innerHTML = files.map(f => `
-      <tr><td><input type="checkbox" class="sel" value="${encodeURIComponent(f.key)}" onchange="updateBulk()"></td>
-      <td class="key">${f.key}</td><td>${fmtSize(f.size)}</td>
-      <td>${new Date(f.modified).toLocaleString()}</td>
-      <td><button class="danger" onclick="delObject('${encodeURIComponent(f.key)}')">Hapus</button></td></tr>`).join("");
-    $("status").textContent = `${files.length} file di ${bucket}`;
-    $("selAll").checked = false;
-    updateBulk();
+    const q = new URLSearchParams({ prefix });
+    if (token) q.set("token", token);
+    const out = await api(bucketPath() + "/objects?" + q);
+    if (!token) { allFolders = []; allFiles = []; }
+    allFolders.push(...out.folders);
+    allFiles.push(...out.objects.filter(o => o.key !== prefix)); // sembunyikan placeholder folder itu sendiri
+    nextToken = out.next;
+    renderCrumb();
+    render();
   } catch (e) { $("status").textContent = "Error: " + e.message; }
 }
 
-async function delObject(encKey) {
-  const key = decodeURIComponent(encKey);
-  if (!confirm(`Hapus file "${key}"?`)) return;
-  await api(`/connections/${encodeURIComponent(active)}/buckets/${encodeURIComponent($("buckets").value)}/objects?key=` + encKey, { method: "DELETE" });
+function setSort(k) {
+  sortDir = sortKey === k ? -sortDir : (k === "key" ? 1 : -1);
+  sortKey = k;
+  render();
+}
+
+function render() {
+  const f = $("filter").value.toLowerCase();
+  const folders = allFolders.filter(p => p.toLowerCase().includes(f));
+  const files = allFiles.filter(o => o.key.toLowerCase().includes(f))
+    .sort((a, b) => (a[sortKey] < b[sortKey] ? -1 : a[sortKey] > b[sortKey] ? 1 : 0) * sortDir);
+  window.view = files;
+  $("files").hidden = false;
+  $("files").querySelector("tbody").innerHTML =
+    folders.map(p => `
+      <tr><td></td><td class="key folder" onclick="setPrefix('${esc(p)}')">📁 ${esc(p.slice(prefix.length))}</td><td></td><td></td><td></td></tr>`).join("") +
+    files.map((o, i) => `
+      <tr><td><input type="checkbox" class="sel" data-i="${i}" onchange="updateBulk()"></td>
+      <td class="key">${esc(o.key.slice(prefix.length))}</td><td>${fmtSize(o.size)}</td>
+      <td>${new Date(o.modified).toLocaleString()}</td>
+      <td style="white-space:nowrap">
+        <button class="mini ghost" onclick="download(${i})">⬇</button>
+        <button class="mini ghost" onclick="copyUrl(${i})">🔗</button>
+        <button class="mini danger" onclick="delObject(${i})">Hapus</button>
+      </td></tr>`).join("");
+  $("more").hidden = !nextToken;
+  $("status").textContent = `${folders.length} folder, ${files.length} file`;
+  $("selAll").checked = false;
+  updateBulk();
+}
+
+async function download(i) {
+  const { url } = await api(bucketPath() + "/download-url?key=" + encodeURIComponent(view[i].key));
+  window.open(url);
+}
+
+async function copyUrl(i) {
+  const { url } = await api(bucketPath() + "/download-url?key=" + encodeURIComponent(view[i].key));
+  await navigator.clipboard.writeText(url);
+  $("status").textContent = "URL disalin (berlaku 1 jam).";
+}
+
+async function uploadFiles(fileList) {
+  const files = [...fileList];
+  $("prog").hidden = false;
+  for (let i = 0; i < files.length; i++) {
+    $("status").textContent = `Upload ${i + 1}/${files.length}: ${files[i].name}`;
+    $("prog").value = i / files.length;
+    try {
+      await api(bucketPath() + "/objects?key=" + encodeURIComponent(prefix + files[i].name),
+        { method: "PUT", body: files[i] });
+    } catch (e) { alert(`Gagal upload ${files[i].name}: ${e.message}`); }
+  }
+  $("prog").hidden = true;
+  $("upload").value = "";
   listObjects();
 }
 
-const selected = () => [...document.querySelectorAll(".sel:checked")].map(cb => decodeURIComponent(cb.value));
+async function delObject(i) {
+  const key = view[i].key;
+  if (!confirm(`Hapus file "${key}"?`)) return;
+  await api(bucketPath() + "/objects?key=" + encodeURIComponent(key), { method: "DELETE" });
+  listObjects();
+}
+
+// --- bulk delete ---
+const selected = () => [...document.querySelectorAll(".sel:checked")].map(cb => view[+cb.dataset.i].key);
 
 function updateBulk() {
-  const n = selected().length;
+  const n = document.querySelectorAll(".sel:checked").length;
   $("bulkBtn").hidden = !n;
   $("bulkBtn").textContent = `Hapus ${n} file terpilih`;
 }
@@ -139,15 +253,13 @@ function toggleAll(on) {
 
 async function bulkDelete() {
   const keys = selected();
-  if (!confirm(`Hapus ${keys.length} file?`)) return;
-  const bucket = encodeURIComponent($("buckets").value);
+  if (!confirm(`Hapus ${keys.length} file?\n\n` + keys.slice(0, 20).join("\n") + (keys.length > 20 ? `\n...dan ${keys.length - 20} lagi` : ""))) return;
   $("prog").hidden = false;
   let done = 0, failed = 0;
   // ponytail: kirim per-batch 100 supaya progress bar-nya nyata
   for (let i = 0; i < keys.length; i += 100) {
     try {
-      const out = await api(`/connections/${encodeURIComponent(active)}/buckets/${bucket}/delete-objects`,
-        { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ keys: keys.slice(i, i + 100) }) });
+      const out = await post(bucketPath() + "/delete-objects", { keys: keys.slice(i, i + 100) });
       if (out.errors.length) console.error("bulk delete errors:", out.errors);
       failed += out.errors.length;
     } catch (e) {

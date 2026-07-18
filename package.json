@@ -2,9 +2,12 @@
   "name": "minio-client",
   "private": true,
   "type": "module",
-  "scripts": { "start": "node --env-file=.env server.js" },
+  "scripts": {
+    "start": "node --env-file=.env server.js"
+  },
   "dependencies": {
     "@aws-sdk/client-s3": "^3.600.0",
+    "@aws-sdk/s3-request-presigner": "^3.1090.0",
     "express": "^4.19.0"
   }
 }
