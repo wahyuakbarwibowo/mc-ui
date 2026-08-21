@@ -1,5 +1,8 @@
+#!/usr/bin/env node
 import express from "express";
 import fs from "fs";
+import os from "os";
+import path from "path";
 import {
   S3Client,
   ListBucketsCommand,
@@ -11,9 +14,17 @@ import {
 } from "@aws-sdk/client-s3";
 import { getSignedUrl } from "@aws-sdk/s3-request-presigner";
 
-const DB = new URL("./connections.json", import.meta.url).pathname;
-const load = () => (fs.existsSync(DB) ? JSON.parse(fs.readFileSync(DB)) : []);
-const save = (c) => fs.writeFileSync(DB, JSON.stringify(c, null, 2));
+// ponytail: config lives in $HOME so `npx mc-ui` (read-only package cache) works
+const DIR = path.join(os.homedir(), ".mc-ui");
+const DB = path.join(DIR, "connections.json");
+const LEGACY = new URL("./connections.json", import.meta.url).pathname;
+const read = (f) => JSON.parse(fs.readFileSync(f));
+const load = () =>
+  fs.existsSync(DB) ? read(DB) : fs.existsSync(LEGACY) ? read(LEGACY) : [];
+const save = (c) => {
+  fs.mkdirSync(DIR, { recursive: true });
+  fs.writeFileSync(DB, JSON.stringify(c, null, 2));
+};
 
 const client = (conn) =>
   new S3Client({
