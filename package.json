@@ -1,9 +1,13 @@
 {
-  "name": "minio-client",
-  "private": true,
+  "name": "mc-ui",
+  "version": "0.1.0",
+  "description": "Minimal web UI for browsing MinIO / S3 buckets",
   "type": "module",
+  "bin": { "mc-ui": "server.js" },
+  "files": ["server.js", "index.html", "README.md"],
+  "engines": { "node": ">=20.12" },
   "scripts": {
-    "start": "node --env-file=.env server.js"
+    "start": "node --env-file-if-exists=.env server.js"
   },
   "dependencies": {
     "@aws-sdk/client-s3": "^3.600.0",
