@@ -4,17 +4,27 @@ Web app sederhana untuk mengelola koneksi MinIO/S3: browse bucket per folder (br
 
 ## Menjalankan
 
+Tanpa clone:
+
 ```bash
-npm install
-npm start        # baca PORT dari .env, buka http://localhost:8787
+npx mc-ui                 # buka http://localhost:8787
+PORT=9100 npx mc-ui       # ganti port
+BASIC_AUTH=user:pass npx mc-ui
 ```
 
-Butuh Node 20+ (pakai `--env-file`).
+Dari source:
+
+```bash
+npm install
+npm start                 # baca PORT/BASIC_AUTH dari .env kalau ada
+```
+
+Butuh Node 20.12+.
 
 ## Konfigurasi
 
-- `.env` — `PORT=8787`, opsional `BASIC_AUTH=user:password` untuk proteksi login (jangan di-commit, sudah di `.gitignore`)
-- `connections.json` — dibuat otomatis saat menyimpan koneksi; berisi kredensial S3, juga di-ignore git
+- `PORT` (default `8787`) dan `BASIC_AUTH=user:password` dibaca dari environment. Kalau jalan dari source, boleh ditaruh di `.env` (di-ignore git).
+- `~/.mc-ui/connections.json` — dibuat otomatis saat menyimpan koneksi; berisi kredensial S3. Punya `connections.json` lama di folder repo? Tetap kebaca, dan pindah ke `~/.mc-ui/` begitu ada koneksi yang disimpan.
 
 ## Pakai
 
@@ -24,5 +34,5 @@ Butuh Node 20+ (pakai `--env-file`).
 
 ## Batasan
 
-- Kredensial di `connections.json` plaintext — hanya untuk pemakaian lokal; kalau dideploy, set `BASIC_AUTH` dan pertimbangkan enkripsi.
+- Kredensial di `~/.mc-ui/connections.json` plaintext — hanya untuk pemakaian lokal; kalau dideploy, set `BASIC_AUTH` dan pertimbangkan enkripsi.
 - Upload dibuffer di memori (limit 1 GB per file).
